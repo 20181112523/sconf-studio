@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Build & Release artifacts
+dist/
+*.zip
+
+# IDE & Editor configs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs & local environment files
+*.log
+npm-debug.log*
+.env
+.env.*

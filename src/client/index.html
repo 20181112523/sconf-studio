@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SConf Studio — SSH 配置文件安全编辑器</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-badge">SC</span>
+          <span class="brand-name">SConf Studio</span>
+        </div>
+        <nav class="nav-tabs">
+          <button id="navEditor" class="nav-tab active">SSH 配置编辑</button>
+          <button id="navConverter" class="nav-tab">格式互转</button>
+        </nav>
+        <div class="topbar-sep"></div>
+        <button id="btnOpenConnect" class="btn btn-primary btn-sm">连接服务器</button>
+        <button id="btnDisconnect" class="btn btn-ghost btn-sm hidden">断开</button>
+      </div>
+
+      <div class="topbar-right">
+        <div id="connStatusPill" class="conn-pill disconnected">
+          <span class="dot"></span>
+          <span id="connStatusText">未连接服务器（本地模式）</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace (SSH Editor View) -->
+    <div id="editorAppView" class="workspace">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <!-- Connected File Explorer -->
+        <div id="explorerPane" class="sidebar-pane hidden">
+          <div class="sidebar-header">
+            <span class="sidebar-title">远程文件</span>
+            <div class="sidebar-actions">
+              <button id="btnUpDir" class="icon-btn" title="上一级目录">↑</button>
+              <button id="btnRefreshDir" class="icon-btn" title="刷新目录">↻</button>
+              <button id="btnNewFile" class="icon-btn" title="新建配置文件">+</button>
+            </div>
+          </div>
+
+          <div class="path-bar">
+            <input id="remotePathInput" type="text" class="input input-sm" placeholder="/etc/nginx" />
+          </div>
+
+          <div class="quick-paths">
+            <button class="chip" data-path="~">~</button>
+            <button class="chip" data-path="/etc">/etc</button>
+            <button class="chip" data-path="/opt">/opt</button>
+            <button class="chip" data-path="/var">/var</button>
+          </div>
+
+          <div class="filter-bar">
+            <input id="fileFilterInput" type="text" class="input input-sm" placeholder="筛选文件名..." />
+          </div>
+
+          <div id="fileList" class="file-list"></div>
+        </div>
+
+        <!-- Disconnected Quick Start Pane -->
+        <div id="welcomeSidebar" class="sidebar-pane">
+          <div class="sidebar-header">
+            <span class="sidebar-title">快速连接</span>
+            <div class="sidebar-actions">
+              <button id="btnOpenImport" class="chip" title="探测并导入本机其他 SSH 软件连接配置">探测导入</button>
+              <button id="btnRefreshHosts" class="icon-btn" title="重新读取 ~/.ssh/config">↻</button>
+            </div>
+          </div>
+          <div id="savedHostsList" class="hosts-list"></div>
+
+          <div class="sidebar-divider"></div>
+
+          <div class="sidebar-header">
+            <span class="sidebar-title">本机文件</span>
+            <button id="btnOpenLocalFile" class="icon-btn" title="从本机打开配置文件">📂</button>
+          </div>
+          <div class="template-list">
+            <button id="btnOpenLocalFileBtn" class="template-item">
+              <span class="fmt-tag fmt-toml">本地</span>
+              <span>打开本机配置文件...</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Editor Column -->
+      <main class="editor-column">
+        <!-- Open Files Tab Bar -->
+        <div id="tabBar" class="tab-bar"></div>
+
+        <!-- Empty State (shown when all tabs are closed) -->
+        <div id="emptyEditorState" class="empty-state hidden">
+          <div class="empty-state-card">
+            <div class="empty-state-icon">⌘</div>
+            <h3>未打开任何文件</h3>
+            <p>请从左侧选择远程配置文件，或新建一个本地草稿进行语法校验与格式化。</p>
+            <div class="empty-state-actions">
+              <button id="btnEmptyOpenLocal" class="btn btn-secondary btn-sm">打开本机文件</button>
+              <button id="btnEmptyNewScratch" class="btn btn-secondary btn-sm">新建本地草稿</button>
+              <button id="btnEmptyConnect" class="btn btn-primary btn-sm">连接 SSH 服务器</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Editor Workspace (hidden when no tabs open) -->
+        <div id="editorWorkspace" class="editor-workspace">
+        <!-- Editor Toolbar -->
+        <div class="editor-toolbar">
+          <div class="file-info">
+            <span id="currentFilePath" class="file-path">scratchpad.yml（本地草稿）</span>
+            <span id="dirtyBadge" class="dirty-badge hidden">● 未保存</span>
+          </div>
+
+          <div class="toolbar-controls">
+            <select id="formatSelect" class="select select-sm" title="文件格式">
+              <option value="yaml">YAML</option>
+              <option value="env">.env</option>
+              <option value="json">JSON</option>
+              <option value="toml">TOML</option>
+              <option value="ini">INI / Properties</option>
+              <option value="conf">Nginx / Conf</option>
+              <option value="text">纯文本</option>
+            </select>
+
+            <select id="indentSelect" class="select select-sm" title="缩进空格数">
+              <option value="2">2 空格</option>
+              <option value="4">4 空格</option>
+            </select>
+
+            <label class="checkbox-inline" title="格式化时按字母顺序排列 Key">
+              <input id="sortKeysCheck" type="checkbox" />
+              <span>排序 Key</span>
+            </label>
+
+            <button id="btnFormat" class="btn btn-secondary btn-sm" title="快捷键 Ctrl+Shift+F">一键格式化</button>
+            <button id="btnExportLocal" class="btn btn-primary btn-sm hidden" title="导出到本地文件 (Ctrl+S)">导出文件</button>
+            <button id="btnBackups" class="btn btn-secondary btn-sm hidden">备份历史</button>
+            <button id="btnSyncServer" class="btn btn-sync btn-sm hidden" title="同步更新到服务器，将弹出确认框 (Ctrl+S)">同步到服务器</button>
+          </div>
+        </div>
+
+        <!-- CodeMirror Container -->
+        <div id="editorContainer" class="editor-container"></div>
+
+        <!-- Bottom Diagnostics Panel -->
+        <div class="diagnostics-panel">
+          <div class="diagnostics-header">
+            <div class="diag-summary">
+              <span id="diagStatusBadge" class="status-badge status-ok">✓ 语法校验通过</span>
+              <span id="diagCounts" class="diag-counts">0 错误 · 0 警告</span>
+            </div>
+            <span class="shortcut-hint">Ctrl+S 安全保存 · Ctrl+Shift+F 格式化 · Ctrl+F 搜索</span>
+          </div>
+          <div id="diagnosticsList" class="diagnostics-list">
+            <div class="diag-empty">当前配置无语法错误，可放心保存。</div>
+          </div>
+        </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Standalone Format Converter View -->
+    <div id="converterAppView" class="converter-view hidden">
+      <div class="converter-toolbar">
+        <div class="conv-mode-group">
+          <button class="conv-mode-btn active" data-from="yaml" data-to="properties">YAML → Properties</button>
+          <button class="conv-mode-btn" data-from="properties" data-to="yaml">Properties → YAML</button>
+          <button class="conv-mode-btn" data-from="yaml" data-to="json">YAML → JSON</button>
+          <button class="conv-mode-btn" data-from="json" data-to="yaml">JSON → YAML</button>
+          <button class="conv-mode-btn" data-from="json" data-to="properties">JSON → Properties</button>
+          <button class="conv-mode-btn" data-from="properties" data-to="json">Properties → JSON</button>
+        </div>
+
+        <div class="conv-actions">
+          <select id="convIndentSelect" class="select select-sm" title="输出缩进">
+            <option value="2">2 空格</option>
+            <option value="4">4 空格</option>
+          </select>
+          <label class="checkbox-inline">
+            <input id="convAutoCheck" type="checkbox" checked />
+            <span>实时转换</span>
+          </label>
+          <button id="btnConvSwap" class="btn btn-secondary btn-sm" title="交换左右内容与方向">⇄ 交换左右</button>
+          <button id="btnConvRun" class="btn btn-primary btn-sm">立即转换</button>
+        </div>
+      </div>
+
+      <div class="converter-panes">
+        <section class="conv-pane">
+          <div class="conv-pane-header">
+            <div class="conv-pane-title">
+              <span class="fmt-tag fmt-yaml" id="convSourceBadge">YAML</span>
+              <span>源内容</span>
+            </div>
+            <div class="conv-pane-tools">
+              <button id="btnConvClear" class="btn btn-ghost btn-sm">清空</button>
+            </div>
+          </div>
+          <textarea id="convInput" class="conv-textarea" spellcheck="false" placeholder="在此粘贴 YAML / Properties / JSON 内容..."></textarea>
+        </section>
+
+        <section class="conv-pane">
+          <div class="conv-pane-header">
+            <div class="conv-pane-title">
+              <span class="fmt-tag fmt-ini" id="convTargetBadge">PROPERTIES</span>
+              <span>转换结果</span>
+              <span id="convStatusBadge" class="conv-status">等待输入</span>
+            </div>
+            <div class="conv-pane-tools">
+              <button id="btnConvCopy" class="btn btn-secondary btn-sm">一键复制</button>
+              <button id="btnConvDownload" class="btn btn-sync btn-sm">导出文件</button>
+            </div>
+          </div>
+          <div id="convErrorBox" class="alert-error conv-error hidden"></div>
+          <textarea id="convOutput" class="conv-textarea" spellcheck="false" readonly placeholder="转换结果将显示在这里..."></textarea>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: SSH Connect -->
+  <div id="connectModal" class="modal-overlay hidden">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <h3 id="connectModalTitle">连接 SSH 服务器</h3>
+        <button class="modal-close" data-close="connectModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label>连接名称（可选，用于左侧列表显示）</label>
+          <input id="sshProfileName" type="text" class="input" placeholder="如：生产环境-北京（留空默认 用户名@IP）" />
+        </div>
+        <div class="form-grid">
+          <div class="form-field col-span-2">
+            <label>服务器地址 (Host / IP)</label>
+            <input id="sshHost" type="text" class="input" placeholder="192.168.1.100 或 example.com" />
+          </div>
+          <div class="form-field">
+            <label>端口</label>
+            <input id="sshPort" type="number" class="input" value="22" />
+          </div>
+          <div class="form-field col-span-2">
+            <label>用户名</label>
+            <input id="sshUser" type="text" class="input" placeholder="root / ubuntu" />
+          </div>
+          <div class="form-field">
+            <label>默认目录</label>
+            <input id="sshDefaultPath" type="text" class="input" value="~" placeholder="/opt/app" />
+          </div>
+        </div>
+
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" data-auth="password">密码认证</button>
+          <button type="button" class="auth-tab" data-auth="keyPath">本地私钥文件</button>
+          <button type="button" class="auth-tab" data-auth="keyContent">粘贴私钥内容</button>
+        </div>
+
+        <div id="authPasswordPane" class="auth-pane">
+          <div class="form-field">
+            <label>SSH 密码</label>
+            <input id="sshPassword" type="password" class="input" placeholder="输入密码（留空则自动尝试 ~/.ssh/id_ed25519 或 id_rsa）" />
+          </div>
+        </div>
+
+        <div id="authKeyPathPane" class="auth-pane hidden">
+          <div class="form-field">
+            <label>私钥文件路径</label>
+            <input id="sshKeyPath" type="text" class="input" placeholder="~/.ssh/id_rsa 或 C:\Users\you\.ssh\id_ed25519" />
+          </div>
+          <div class="form-field">
+            <label>私钥口令 Passphrase（如有）</label>
+            <input id="sshPassphrase1" type="password" class="input" placeholder="无口令可留空" />
+          </div>
+        </div>
+
+        <div id="authKeyContentPane" class="auth-pane hidden">
+          <div class="form-field">
+            <label>私钥 PEM 内容</label>
+            <textarea id="sshKeyContent" class="textarea" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+          </div>
+          <div class="form-field">
+            <label>私钥口令 Passphrase（如有）</label>
+            <input id="sshPassphrase2" type="password" class="input" placeholder="无口令可留空" />
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="sshSaveProfile" type="checkbox" checked />
+          <span>保存连接配置（登录成功后本地加密记住密码，下次一键直连）</span>
+        </label>
+
+        <div id="connectError" class="alert-error hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close="connectModal">取消</button>
+        <button id="btnSaveProfileOnly" class="btn btn-secondary hidden">仅保存配置</button>
+        <button id="btnDoConnect" class="btn btn-primary">连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Sync to Server (with Diff Preview) -->
+  <div id="diffModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>确认同步到服务器</h3>
+          <span id="diffFileLabel" class="modal-subtitle"></span>
+        </div>
+        <button class="modal-close" data-close="diffModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="diffValidationBanner" class="diff-banner"></div>
+        <div id="diffStats" class="diff-stats"></div>
+        <div id="diffView" class="diff-view"></div>
+
+        <div class="diff-options">
+          <label class="checkbox-row">
+            <input id="diffAutoBackup" type="checkbox" checked />
+            <span>写入前自动在远端 <code>.sconf-backups/</code> 目录创建时间戳备份</span>
+          </label>
+          <label id="forceSaveRow" class="checkbox-row danger-text hidden">
+            <input id="diffForceSave" type="checkbox" />
+            <span>我已知晓当前存在语法错误，仍强制同步到服务器</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close="diffModal">取消</button>
+        <button id="btnConfirmSave" class="btn btn-sync">确认同步到服务器</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Backups & Rollback -->
+  <div id="backupsModal" class="modal-overlay hidden">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h3>远端备份历史</h3>
+          <span id="backupsFileLabel" class="modal-subtitle"></span>
+        </div>
+        <button class="modal-close" data-close="backupsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="backupsList" class="backups-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close="backupsModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Detect & Import Other SSH Clients -->
+  <div id="importModal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>探测并导入其他 SSH 软件配置</h3>
+          <span class="modal-subtitle">支持 Xshell / FinalShell / MobaXterm / Tabby / SecureCRT / WindTerm / PuTTY / OpenSSH</span>
+        </div>
+        <button class="modal-close" data-close="importModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="import-scan-bar">
+          <input id="importCustomPath" type="text" class="input" placeholder="留空自动探测本机默认安装路径；便携版可填目录或配置文件路径" />
+          <button id="btnRunDetect" class="btn btn-primary btn-sm">开始探测</button>
+        </div>
+
+        <div id="importError" class="alert-error hidden"></div>
+        <div id="importSources" class="import-sources"></div>
+
+        <div id="importToolbar" class="import-toolbar hidden">
+          <label class="checkbox-inline">
+            <input id="importSelectAll" type="checkbox" />
+            <span>全选 / 取消全选</span>
+          </label>
+          <span id="importSummaryText" class="diag-counts"></span>
+        </div>
+
+        <div id="importList" class="import-list">
+          <div class="diag-empty">点击「开始探测」扫描本机已安装的 SSH 客户端配置（仅读取主机、端口、用户名和私钥路径，不读取密码）。</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close="importModal">关闭</button>
+        <button id="btnConfirmImport" class="btn btn-sync" disabled>导入选中连接 (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Context Menu for Saved Hosts -->
+  <div id="hostContextMenu" class="context-menu hidden">
+    <button id="ctxConnectHost" class="context-menu-item">连接此服务器</button>
+    <button id="ctxEditHost" class="context-menu-item">编辑连接</button>
+    <div id="ctxDivider" class="context-menu-divider"></div>
+    <button id="ctxDeleteHost" class="context-menu-item danger">删除连接</button>
+  </div>
+
+  <!-- Hidden Local File Picker -->
+  <input id="localFileInput" type="file" class="hidden" />
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
