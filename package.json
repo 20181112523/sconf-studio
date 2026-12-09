@@ -2,6 +2,7 @@
   "name": "sconf-studio",
   "version": "1.0.0",
   "description": "Lightweight cross-platform SSH config file editor with real-time validation, formatting, diff preview, and backup rollback",
+  "repository": "https://github.com/20181112523/sconf-studio",
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"

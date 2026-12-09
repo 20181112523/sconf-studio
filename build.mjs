@@ -8,10 +8,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, 'dist');
 const PUBLIC_DIR = path.join(DIST_DIR, 'public');
 
+const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+
+function extractGithubRepo(repoField) {
+  const raw = typeof repoField === 'string' ? repoField : repoField && repoField.url ? repoField.url : '';
+  const m = raw.match(/github\.com[:/]([^/]+\/[^/.]+)/i);
+  return m ? m[1] : '';
+}
+
+const APP_VERSION = (process.env.RELEASE_VERSION || pkg.version || '1.0.0').replace(/^v/, '');
+const GITHUB_REPO = (process.env.GITHUB_REPOSITORY || extractGithubRepo(pkg.repository) || '').trim();
+
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
 fs.mkdirSync(PUBLIC_DIR, { recursive: true });
 
-console.log('1/4 打包纯 JS 后端 (dist/server.cjs)...');
+console.log(`1/4 打包纯 JS 后端 (dist/server.cjs, v${APP_VERSION}${GITHUB_REPO ? `, repo: ${GITHUB_REPO}` : ''})...`);
 await esbuild.build({
   entryPoints: [path.join(__dirname, 'src/server/index.js')],
   outfile: path.join(DIST_DIR, 'server.cjs'),
@@ -20,6 +31,10 @@ await esbuild.build({
   target: 'node18',
   format: 'cjs',
   minify: true,
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+    __GITHUB_REPO__: JSON.stringify(GITHUB_REPO)
+  },
   // Ignore ssh2 optional native C++ addons so the bundle is 100% pure JS & cross-platform
   external: ['cpu-features', '*.node']
 });

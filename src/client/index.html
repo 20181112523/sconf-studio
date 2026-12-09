@@ -29,6 +29,8 @@
           <span class="dot"></span>
           <span id="connStatusText">未连接服务器（本地模式）</span>
         </div>
+        <button id="btnCheckUpdate" class="btn btn-ghost btn-sm version-btn" title="点击检测新版本">v1.0.0</button>
+        <a id="btnGithubRepo" class="btn btn-ghost btn-sm github-link hidden" target="_blank" rel="noopener noreferrer" title="打开 GitHub 仓库">GitHub ↗</a>
       </div>
     </header>
 
@@ -393,6 +395,30 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close="importModal">关闭</button>
         <button id="btnConfirmImport" class="btn btn-sync" disabled>导入选中连接 (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Check Update -->
+  <div id="updateModal" class="modal-overlay hidden">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h3>版本与更新</h3>
+          <span id="updateRepoLabel" class="modal-subtitle"></span>
+        </div>
+        <button class="modal-close" data-close="updateModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="updateStatusBanner" class="diff-banner ok">正在检测最新版本...</div>
+        <div id="updateVersionRow" class="update-version-row"></div>
+        <div id="updateNotesBox" class="update-notes hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnRecheckUpdate" class="btn btn-secondary">重新检测</button>
+        <a id="btnOpenRelease" class="btn btn-secondary hidden" target="_blank" rel="noopener noreferrer">查看 Release</a>
+        <a id="btnDownloadUpdate" class="btn btn-sync hidden" target="_blank" rel="noopener noreferrer">下载最新 ZIP</a>
+        <button class="btn btn-ghost" data-close="updateModal">关闭</button>
       </div>
     </div>
   </div>

@@ -10,6 +10,19 @@ const { computeLineDiff } = require('./diff');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3847;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+const GITHUB_REPO = typeof __GITHUB_REPO__ !== 'undefined' ? __GITHUB_REPO__ : '';
+const REPO_URL = GITHUB_REPO ? `https://github.com/${GITHUB_REPO}` : '';
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -72,7 +85,73 @@ async function handleApi(req, res, parsedUrl) {
 
   try {
     if (method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, version: '1.0.0' });
+      return sendJson(res, 200, {
+        ok: true,
+        version: APP_VERSION,
+        repo: GITHUB_REPO,
+        repoUrl: REPO_URL
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/check-update') {
+      if (!GITHUB_REPO) {
+        return sendJson(res, 200, {
+          configured: false,
+          hasUpdate: false,
+          currentVersion: APP_VERSION,
+          repoUrl: '',
+          message: '当前构建未绑定 GitHub 仓库（推送到 GitHub 后由 Actions 自动注入，或在 package.json 配置 repository 字段）'
+        });
+      }
+      try {
+        const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+        const resp = await fetch(apiUrl, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `SConf-Studio/${APP_VERSION}`
+          },
+          signal: AbortSignal.timeout(6000)
+        });
+        if (resp.status === 404) {
+          return sendJson(res, 200, {
+            configured: true,
+            hasUpdate: false,
+            currentVersion: APP_VERSION,
+            latestVersion: APP_VERSION,
+            repoUrl: REPO_URL,
+            releaseUrl: `${REPO_URL}/releases`,
+            message: '仓库尚未发布任何 Release 版本'
+          });
+        }
+        if (!resp.ok) {
+          throw new Error(`GitHub API 响应异常 (${resp.status})`);
+        }
+        const rel = await resp.json();
+        const latestVersion = String(rel.tag_name || '').replace(/^v/, '');
+        const hasUpdate = latestVersion ? compareSemver(latestVersion, APP_VERSION) > 0 : false;
+        const zipAsset = Array.isArray(rel.assets)
+          ? rel.assets.find((a) => a.name && a.name.endsWith('.zip'))
+          : null;
+        return sendJson(res, 200, {
+          configured: true,
+          hasUpdate,
+          currentVersion: APP_VERSION,
+          latestVersion: latestVersion || APP_VERSION,
+          repoUrl: REPO_URL,
+          releaseUrl: rel.html_url || `${REPO_URL}/releases`,
+          downloadUrl: zipAsset ? zipAsset.browser_download_url : rel.html_url || `${REPO_URL}/releases`,
+          publishedAt: rel.published_at || '',
+          notes: rel.body || ''
+        });
+      } catch (e) {
+        return sendJson(res, 200, {
+          configured: true,
+          hasUpdate: false,
+          currentVersion: APP_VERSION,
+          repoUrl: REPO_URL,
+          error: `检测更新失败（请检查网络是否可访问 GitHub）: ${e.message}`
+        });
+      }
     }
 
     if (method === 'GET' && pathname === '/api/ssh-config') {

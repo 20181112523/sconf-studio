@@ -277,6 +277,12 @@ try {
   assert.strictEqual(j2y.status, 200);
   assert.ok(j2y.data.content.includes('host: 10.0.0.2'), j2y.data.content);
 
+  // 10. Version meta & update check endpoint
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.ok(health.version);
+  const updateRes = await (await fetch(`http://127.0.0.1:${port}/api/check-update`)).json();
+  assert.strictEqual(updateRes.currentVersion, health.version);
+
   console.log('ALL TESTS PASSED! stderr:', stderr || '(none)');
 } finally {
   proc.kill();

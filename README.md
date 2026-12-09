@@ -115,6 +115,14 @@ sconf-studio/
 
 ---
 
+## 自动发版与更新检测（GitHub Actions）
+
+- 仓库内置 [.github/workflows/release.yml](.github/workflows/release.yml)：每次推送到 `master` 分支时，自动读取最新 `v*.*.*` Tag 并将修订号（Patch）+1（如 `v1.0.1` → `v1.0.2`），跑完自动化测试后打包 `sconf-studio.zip` 并自动创建 GitHub Release。
+- Actions 构建时会自动将当前仓库地址与版本号注入安装包，应用顶部栏即可一键跳转 GitHub 仓库并自动/手动检测最新版本。
+- 本地打包时如需同时启用仓库跳转与更新检测，可在 `package.json` 中添加 `"repository": "https://github.com/你的用户名/仓库名"`。
+
+---
+
 ## License
 
 MIT

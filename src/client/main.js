@@ -1227,6 +1227,112 @@ async function confirmImportSelectedHosts() {
   }
 }
 
+// --- App Meta, GitHub Link & Update Check ---
+
+async function loadAppMeta() {
+  try {
+    const meta = await api('/api/health');
+    const ver = meta.version || '1.0.0';
+    $('btnCheckUpdate').textContent = `v${ver}`;
+    if (meta.repoUrl) {
+      const gh = $('btnGithubRepo');
+      gh.href = meta.repoUrl;
+      gh.classList.remove('hidden');
+      $('updateRepoLabel').textContent = meta.repo;
+    } else {
+      $('updateRepoLabel').textContent = '本地构建版本';
+    }
+    // Quiet background update check (non-blocking, ignores offline errors)
+    if (meta.repoUrl) {
+      setTimeout(() => runUpdateCheck(true), 1500);
+    }
+  } catch {}
+}
+
+async function runUpdateCheck(silent = false) {
+  const banner = $('updateStatusBanner');
+  const verRow = $('updateVersionRow');
+  const notesBox = $('updateNotesBox');
+  const openRelBtn = $('btnOpenRelease');
+  const dlBtn = $('btnDownloadUpdate');
+  const verBtn = $('btnCheckUpdate');
+
+  if (!silent) {
+    $('updateModal').classList.remove('hidden');
+    banner.className = 'diff-banner ok';
+    banner.textContent = '正在连接 GitHub 检测最新版本...';
+    verRow.textContent = '';
+    notesBox.classList.add('hidden');
+    openRelBtn.classList.add('hidden');
+    dlBtn.classList.add('hidden');
+  }
+
+  try {
+    const res = await api('/api/check-update');
+
+    if (res.hasUpdate) {
+      verBtn.classList.add('has-update');
+      verBtn.textContent = `新版本 v${res.latestVersion}`;
+      verBtn.title = `发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），点击查看`;
+    } else if (res.currentVersion) {
+      verBtn.classList.remove('has-update');
+      verBtn.textContent = `v${res.currentVersion}`;
+    }
+
+    if (silent) return;
+
+    if (!res.configured) {
+      banner.className = 'diff-banner err';
+      banner.textContent = res.message || '尚未配置 GitHub 仓库地址';
+      verRow.textContent = `当前版本：v${res.currentVersion}`;
+      return;
+    }
+
+    if (res.error) {
+      banner.className = 'diff-banner err';
+      banner.textContent = res.error;
+      verRow.textContent = `当前版本：v${res.currentVersion}`;
+      if (res.repoUrl) {
+        openRelBtn.href = `${res.repoUrl}/releases`;
+        openRelBtn.classList.remove('hidden');
+      }
+      return;
+    }
+
+    verRow.textContent = `当前版本：v${res.currentVersion}    |    最新版本：v${res.latestVersion}`;
+
+    if (res.hasUpdate) {
+      banner.className = 'diff-banner ok';
+      banner.textContent = `🎉 发现新版本 v${res.latestVersion}，可直接下载最新安装包覆盖升级！`;
+      if (res.releaseUrl) {
+        openRelBtn.href = res.releaseUrl;
+        openRelBtn.classList.remove('hidden');
+      }
+      if (res.downloadUrl) {
+        dlBtn.href = res.downloadUrl;
+        dlBtn.classList.remove('hidden');
+      }
+    } else {
+      banner.className = 'diff-banner ok';
+      banner.textContent = res.message || '✓ 当前已是最新版本！';
+      if (res.releaseUrl) {
+        openRelBtn.href = res.releaseUrl;
+        openRelBtn.classList.remove('hidden');
+      }
+    }
+
+    if (res.notes && res.notes.trim()) {
+      notesBox.textContent = res.notes.trim();
+      notesBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (!silent) {
+      banner.className = 'diff-banner err';
+      banner.textContent = `检测失败: ${err.message}`;
+    }
+  }
+}
+
 // --- Event Wiring ---
 
 $('btnOpenConnect').addEventListener('click', () => openConnectModalWith(null, false));
@@ -1263,12 +1369,16 @@ $('importSelectAll').addEventListener('change', (e) => {
 
 // Context menu actions
 document.addEventListener('click', hideHostContextMenu);
+$('btnCheckUpdate').addEventListener('click', () => runUpdateCheck(false));
+$('btnRecheckUpdate').addEventListener('click', () => runUpdateCheck(false));
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     hideHostContextMenu();
     $('diffModal').classList.add('hidden');
     $('backupsModal').classList.add('hidden');
     $('importModal').classList.add('hidden');
+    $('updateModal').classList.add('hidden');
   }
 });
 
@@ -1486,5 +1596,6 @@ document.querySelectorAll('.quick-paths .chip').forEach((chip) => {
 });
 
 // Initial load: start cleanly in empty state
+loadAppMeta();
 loadSavedHosts();
 renderTabBar();
