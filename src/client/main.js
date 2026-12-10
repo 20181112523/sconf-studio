@@ -1540,8 +1540,6 @@ async function runUpdateCheck(silent = false) {
   const banner = $('updateStatusBanner');
   const verRow = $('updateVersionRow');
   const notesBox = $('updateNotesBox');
-  const openRelBtn = $('btnOpenRelease');
-  const dlBtn = $('btnDownloadUpdate');
   const applyBtn = $('btnApplyUpdate');
   const verBtn = $('btnCheckUpdate');
 
@@ -1551,8 +1549,6 @@ async function runUpdateCheck(silent = false) {
     banner.textContent = '正在连接 GitHub 检测最新版本...';
     verRow.textContent = '';
     notesBox.classList.add('hidden');
-    openRelBtn.classList.add('hidden');
-    dlBtn.classList.add('hidden');
     applyBtn.classList.add('hidden');
   }
 
@@ -1582,10 +1578,6 @@ async function runUpdateCheck(silent = false) {
       banner.className = 'diff-banner err';
       banner.textContent = res.error;
       verRow.textContent = `当前版本：v${res.currentVersion}`;
-      if (res.repoUrl) {
-        openRelBtn.href = `${res.repoUrl}/releases`;
-        openRelBtn.classList.remove('hidden');
-      }
       return;
     }
 
@@ -1593,23 +1585,13 @@ async function runUpdateCheck(silent = false) {
 
     if (res.hasUpdate) {
       banner.className = 'diff-banner ok';
-      banner.textContent = `🎉 发现新版本 v${res.latestVersion}，可点击「一键后台更新并重启」自动完成升级！`;
-      if (res.releaseUrl) {
-        openRelBtn.href = res.releaseUrl;
-        openRelBtn.classList.remove('hidden');
-      }
+      banner.textContent = `🎉 发现新版本 v${res.latestVersion}，点击下方按钮自动更新并重启。`;
       if (res.downloadUrl) {
-        dlBtn.href = res.downloadUrl;
-        dlBtn.classList.remove('hidden');
         applyBtn.classList.remove('hidden');
       }
     } else {
       banner.className = 'diff-banner ok';
       banner.textContent = res.message || '✓ 当前已是最新版本！';
-      if (res.releaseUrl) {
-        openRelBtn.href = res.releaseUrl;
-        openRelBtn.classList.remove('hidden');
-      }
     }
 
     if (res.notes && res.notes.trim()) {
@@ -1665,7 +1647,7 @@ async function applyAutoUpdate() {
           banner.textContent = '等待服务重启超时，请手动刷新页面或重新运行 start.bat / start.sh。';
           applyBtn.disabled = false;
           recheckBtn.disabled = false;
-          applyBtn.textContent = '后台更新并重启';
+          applyBtn.textContent = '立即更新并重启';
           return;
         }
         try {
@@ -1689,7 +1671,7 @@ async function applyAutoUpdate() {
     banner.textContent = `自动更新失败: ${err.message}`;
     applyBtn.disabled = false;
     recheckBtn.disabled = false;
-    applyBtn.textContent = '后台更新并重启';
+    applyBtn.textContent = '立即更新并重启';
   }
 }
 
