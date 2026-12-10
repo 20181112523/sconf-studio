@@ -1714,6 +1714,29 @@ $('btnCheckUpdate').addEventListener('click', () => runUpdateCheck(false));
 $('btnRecheckUpdate').addEventListener('click', () => runUpdateCheck(false));
 $('btnApplyUpdate').addEventListener('click', applyAutoUpdate);
 
+$('btnShutdownServer').addEventListener('click', async () => {
+  const dirtyCount = state.tabs.filter((t) => t.content !== t.originalContent).length;
+  const msg =
+    dirtyCount > 0
+      ? `当前还有 ${dirtyCount} 个未保存的文件，确定停止本地 SConf Studio 后台服务吗？`
+      : '确定停止本地 SConf Studio 后台服务并退出吗？';
+  if (!confirm(msg)) return;
+
+  try {
+    await api('/api/shutdown', { method: 'POST', body: '{}' });
+  } catch {}
+
+  document.body.innerHTML = `
+    <div style="height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1117;color:#e6eaf2;font-family:sans-serif;text-align:center;padding:24px;">
+      <div>
+        <div style="font-size:28px;margin-bottom:12px;">✓</div>
+        <h2 style="font-size:18px;margin-bottom:8px;">SConf Studio 服务已停止</h2>
+        <p style="color:#98a2b8;font-size:13px;">后台进程与所有 SSH 连接均已安全关闭，你可以直接关闭此浏览器标签页。</p>
+      </div>
+    </div>
+  `;
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     hideHostContextMenu();

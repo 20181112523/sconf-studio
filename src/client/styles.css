@@ -185,6 +185,12 @@ html, body {
   align-items: center;
 }
 
+.shutdown-btn:hover {
+  border-color: rgba(239, 68, 68, 0.5) !important;
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #fca5a5 !important;
+}
+
 .update-version-row {
   display: flex;
   gap: 16px;

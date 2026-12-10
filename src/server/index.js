@@ -286,6 +286,23 @@ async function handleApi(req, res, parsedUrl) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (method === 'POST' && pathname === '/api/shutdown') {
+      sendJson(res, 200, { ok: true, message: '服务正在停止' });
+      setTimeout(() => {
+        ssh.closeAllSessions();
+        if (activeServer) {
+          if (typeof activeServer.closeAllConnections === 'function') {
+            activeServer.closeAllConnections();
+          }
+          activeServer.close(() => process.exit(0));
+          setTimeout(() => process.exit(0), 800);
+        } else {
+          process.exit(0);
+        }
+      }, 150);
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/fs/list') {
       const sessionId = parsedUrl.searchParams.get('sessionId');
       const remotePath = parsedUrl.searchParams.get('path') || '~';
