@@ -4,6 +4,7 @@ node_modules/
 # Build & Release artifacts
 dist/
 *.zip
+sconf-studio/
 
 # IDE & Editor configs
 .idea/
