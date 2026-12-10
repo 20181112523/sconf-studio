@@ -1665,7 +1665,7 @@ async function applyAutoUpdate() {
           banner.textContent = '等待服务重启超时，请手动刷新页面或重新运行 start.bat / start.sh。';
           applyBtn.disabled = false;
           recheckBtn.disabled = false;
-          applyBtn.textContent = '一键后台更新并重启';
+          applyBtn.textContent = '后台更新并重启';
           return;
         }
         try {
@@ -1689,7 +1689,7 @@ async function applyAutoUpdate() {
     banner.textContent = `自动更新失败: ${err.message}`;
     applyBtn.disabled = false;
     recheckBtn.disabled = false;
-    applyBtn.textContent = '一键后台更新并重启';
+    applyBtn.textContent = '后台更新并重启';
   }
 }
 
