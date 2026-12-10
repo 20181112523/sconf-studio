@@ -7,12 +7,15 @@ const { detectAllSshClients } = require('./sshImporter');
 const { detectFormat, validateContent, formatContent } = require('./validator');
 const { convertConfig } = require('./converter');
 const { computeLineDiff } = require('./diff');
+const { downloadAndInstallUpdate, scheduleSelfRestart } = require('./updater');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3847;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
 const GITHUB_REPO = typeof __GITHUB_REPO__ !== 'undefined' ? __GITHUB_REPO__ : '';
 const REPO_URL = GITHUB_REPO ? `https://github.com/${GITHUB_REPO}` : '';
+let activeServer = null;
+let activePort = DEFAULT_PORT;
 
 function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -152,6 +155,61 @@ async function handleApi(req, res, parsedUrl) {
           error: `检测更新失败（请检查网络是否可访问 GitHub）: ${e.message}`
         });
       }
+    }
+
+    if (method === 'POST' && pathname === '/api/apply-update') {
+      const body = await readJsonBody(req);
+      let downloadUrl = body.downloadUrl || '';
+      let targetVersion = body.latestVersion || '';
+
+      if (!downloadUrl && GITHUB_REPO) {
+        const resp = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `SConf-Studio/${APP_VERSION}`
+          },
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!resp.ok) throw new Error(`获取最新版本信息失败 (${resp.status})`);
+        const rel = await resp.json();
+        targetVersion = String(rel.tag_name || '').replace(/^v/, '');
+        const zipAsset = Array.isArray(rel.assets)
+          ? rel.assets.find((a) => a.name && a.name.endsWith('.zip'))
+          : null;
+        if (!zipAsset) throw new Error('最新 Release 中未找到 .zip 安装包');
+        downloadUrl = zipAsset.browser_download_url;
+      }
+
+      await downloadAndInstallUpdate({
+        downloadUrl,
+        targetDir: __dirname,
+        appVersion: APP_VERSION
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        restarting: true,
+        targetVersion
+      });
+
+      scheduleSelfRestart({
+        targetDir: __dirname,
+        port: activePort,
+        onBeforeExit: (done) => {
+          ssh.closeAllSessions();
+          if (activeServer) {
+            // Force close keep-alive sockets so the port is freed immediately
+            if (typeof activeServer.closeAllConnections === 'function') {
+              activeServer.closeAllConnections();
+            }
+            activeServer.close(() => done());
+            setTimeout(done, 1200);
+          } else {
+            done();
+          }
+        }
+      });
+      return;
     }
 
     if (method === 'GET' && pathname === '/api/ssh-config') {
@@ -367,6 +425,8 @@ function startServer(port) {
   });
 
   server.listen(port, '127.0.0.1', () => {
+    activeServer = server;
+    activePort = port;
     const url = `http://127.0.0.1:${port}`;
     console.log('');
     console.log('  ╔══════════════════════════════════════════════════╗');

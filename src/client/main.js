@@ -1514,6 +1514,8 @@ async function confirmImportSelectedHosts() {
 
 // --- App Meta, GitHub Link & Update Check ---
 
+let latestUpdateInfo = null;
+
 async function loadAppMeta() {
   try {
     const meta = await api('/api/health');
@@ -1540,6 +1542,7 @@ async function runUpdateCheck(silent = false) {
   const notesBox = $('updateNotesBox');
   const openRelBtn = $('btnOpenRelease');
   const dlBtn = $('btnDownloadUpdate');
+  const applyBtn = $('btnApplyUpdate');
   const verBtn = $('btnCheckUpdate');
 
   if (!silent) {
@@ -1550,10 +1553,12 @@ async function runUpdateCheck(silent = false) {
     notesBox.classList.add('hidden');
     openRelBtn.classList.add('hidden');
     dlBtn.classList.add('hidden');
+    applyBtn.classList.add('hidden');
   }
 
   try {
     const res = await api('/api/check-update');
+    latestUpdateInfo = res;
 
     if (res.hasUpdate) {
       verBtn.classList.add('has-update');
@@ -1588,7 +1593,7 @@ async function runUpdateCheck(silent = false) {
 
     if (res.hasUpdate) {
       banner.className = 'diff-banner ok';
-      banner.textContent = `🎉 发现新版本 v${res.latestVersion}，可直接下载最新安装包覆盖升级！`;
+      banner.textContent = `🎉 发现新版本 v${res.latestVersion}，可点击「一键后台更新并重启」自动完成升级！`;
       if (res.releaseUrl) {
         openRelBtn.href = res.releaseUrl;
         openRelBtn.classList.remove('hidden');
@@ -1596,6 +1601,7 @@ async function runUpdateCheck(silent = false) {
       if (res.downloadUrl) {
         dlBtn.href = res.downloadUrl;
         dlBtn.classList.remove('hidden');
+        applyBtn.classList.remove('hidden');
       }
     } else {
       banner.className = 'diff-banner ok';
@@ -1615,6 +1621,75 @@ async function runUpdateCheck(silent = false) {
       banner.className = 'diff-banner err';
       banner.textContent = `检测失败: ${err.message}`;
     }
+  }
+}
+
+async function applyAutoUpdate() {
+  if (!latestUpdateInfo || !latestUpdateInfo.downloadUrl) return;
+
+  const dirtyTabs = state.tabs.filter((t) => t.content !== t.originalContent);
+  if (dirtyTabs.length > 0) {
+    if (!confirm(`当前有 ${dirtyTabs.length} 个未保存的文件，后台更新并重启将刷新页面，确定继续吗？`)) {
+      return;
+    }
+  }
+
+  const banner = $('updateStatusBanner');
+  const applyBtn = $('btnApplyUpdate');
+  const recheckBtn = $('btnRecheckUpdate');
+  applyBtn.disabled = true;
+  recheckBtn.disabled = true;
+  applyBtn.textContent = '正在下载安装...';
+  banner.className = 'diff-banner ok';
+  banner.textContent = `⏳ 正在后台下载 v${latestUpdateInfo.latestVersion} 并覆盖安装，请勿关闭页面...`;
+
+  try {
+    const res = await api('/api/apply-update', {
+      method: 'POST',
+      body: JSON.stringify({
+        downloadUrl: latestUpdateInfo.downloadUrl,
+        latestVersion: latestUpdateInfo.latestVersion
+      })
+    });
+
+    if (res && res.ok) {
+      applyBtn.textContent = '正在重启服务...';
+      banner.textContent = `🔄 安装完成！正在后台重启至 v${latestUpdateInfo.latestVersion}，重启后自动刷新页面...`;
+
+      // Wait briefly for old process to exit & new server to bind, then poll /api/health
+      const targetVer = latestUpdateInfo.latestVersion;
+      const startTime = Date.now();
+      const poll = async () => {
+        if (Date.now() - startTime > 25000) {
+          banner.className = 'diff-banner err';
+          banner.textContent = '等待服务重启超时，请手动刷新页面或重新运行 start.bat / start.sh。';
+          applyBtn.disabled = false;
+          recheckBtn.disabled = false;
+          applyBtn.textContent = '一键后台更新并重启';
+          return;
+        }
+        try {
+          const h = await fetch('/api/health', { cache: 'no-store' });
+          if (h.ok) {
+            const data = await h.json();
+            if (!targetVer || data.version === targetVer || Date.now() - startTime > 2500) {
+              banner.className = 'diff-banner ok';
+              banner.textContent = `✓ 已升级至 v${data.version}，正在刷新页面...`;
+              setTimeout(() => window.location.reload(), 400);
+              return;
+            }
+          }
+        } catch {}
+        setTimeout(poll, 500);
+      };
+      setTimeout(poll, 900);
+    }
+  } catch (err) {
+    banner.className = 'diff-banner err';
+    banner.textContent = `自动更新失败: ${err.message}`;
+    applyBtn.disabled = false;
+    recheckBtn.disabled = false;
+    applyBtn.textContent = '一键后台更新并重启';
   }
 }
 
@@ -1655,6 +1730,7 @@ $('importSelectAll').addEventListener('change', (e) => {
 document.addEventListener('click', hideHostContextMenu);
 $('btnCheckUpdate').addEventListener('click', () => runUpdateCheck(false));
 $('btnRecheckUpdate').addEventListener('click', () => runUpdateCheck(false));
+$('btnApplyUpdate').addEventListener('click', applyAutoUpdate);
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
