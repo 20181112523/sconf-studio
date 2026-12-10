@@ -1,22 +1,93 @@
-import { EditorState, Compartment } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorState, Compartment, RangeSetBuilder } from '@codemirror/state';
+import { EditorView, keymap, ViewPlugin, Decoration, placeholder as cmPlaceholder } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
 import { indentWithTab } from '@codemirror/commands';
+import { foldAll, unfoldAll } from '@codemirror/language';
 import { yaml } from '@codemirror/lang-yaml';
 import { json } from '@codemirror/lang-json';
 import { linter, lintGutter } from '@codemirror/lint';
 import { oneDark } from '@codemirror/theme-one-dark';
 
+/**
+ * Lightweight Rainbow Brackets ViewPlugin for CodeMirror 6.
+ * Colors matching {} and [] by nesting depth while ignoring brackets inside quoted strings.
+ */
+const RB_MARKS = [0, 1, 2, 3, 4].map((i) => Decoration.mark({ class: `rb-${i}` }));
+const RB_ERR_MARK = Decoration.mark({ class: 'rb-err' });
+
+function buildRainbowDecorations(view) {
+  const builder = new RangeSetBuilder();
+  const doc = view.state.doc.toString();
+  // Skip huge files > 300KB for smooth typing
+  if (doc.length > 300_000) return builder.finish();
+
+  const stack = [];
+  let inDouble = false;
+  let inSingle = false;
+
+  for (let i = 0; i < doc.length; i++) {
+    const ch = doc[i];
+    const prev = i > 0 ? doc[i - 1] : '';
+
+    if (inDouble) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === "'" && prev !== '\\') {
+      inSingle = true;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[') {
+      const depth = stack.length % RB_MARKS.length;
+      stack.push({ ch, depth });
+      builder.add(i, i + 1, RB_MARKS[depth]);
+    } else if (ch === '}' || ch === ']') {
+      const expected = ch === '}' ? '{' : '[';
+      if (stack.length > 0 && stack[stack.length - 1].ch === expected) {
+        const top = stack.pop();
+        builder.add(i, i + 1, RB_MARKS[top.depth]);
+      } else {
+        builder.add(i, i + 1, RB_ERR_MARK);
+      }
+    }
+  }
+  return builder.finish();
+}
+
+const rainbowBrackets = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.decorations = buildRainbowDecorations(view);
+    }
+    update(update) {
+      if (update.docChanged) {
+        this.decorations = buildRainbowDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
+
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  sessionId: null,
-  hostLabel: '',
-  hostDisplayName: '',
-  currentDir: '~',
-  parentDir: null,
-  dirItems: [],
-  tabs: [], // { id, title, sourceLabel, label, path, isRemote, format, originalContent, content }
+  connections: new Map(), // sessionId -> { sessionId, profileId, name, host, port, username, hostLabel, currentDir, parentDir, dirItems }
+  activeSessionId: null,
+  savedProfiles: [],
+  sshConfigHosts: [],
+  tabs: [], // { id, sessionId, title, sourceLabel, label, path, isRemote, format, originalContent, content }
   activeTabId: null,
   isProgrammaticUpdate: false,
   editingProfileId: null,
@@ -25,6 +96,40 @@ const state = {
   lastValidation: { valid: true, errorCount: 0, warningCount: 0, diagnostics: [] },
   authMode: 'password'
 };
+
+function getActiveConn() {
+  return state.activeSessionId ? state.connections.get(state.activeSessionId) || null : null;
+}
+
+function findConnectedSession(host, port, username) {
+  const p = Number(port) || 22;
+  for (const conn of state.connections.values()) {
+    if (conn.host === host && conn.port === p && conn.username === username) {
+      return conn;
+    }
+  }
+  return null;
+}
+
+function updateConnectionStatusPill() {
+  const pill = $('connStatusPill');
+  const text = $('connStatusText');
+  const count = state.connections.size;
+  if (count === 0) {
+    pill.classList.remove('connected');
+    pill.classList.add('disconnected');
+    text.textContent = '未连接服务器（本地模式）';
+  } else if (count === 1) {
+    const only = Array.from(state.connections.values())[0];
+    pill.classList.remove('disconnected');
+    pill.classList.add('connected');
+    text.textContent = `已连接：${only.hostLabel}`;
+  } else {
+    pill.classList.remove('disconnected');
+    pill.classList.add('connected');
+    text.textContent = `已连接 ${count} 台服务器`;
+  }
+}
 
 const languageCompartment = new Compartment();
 
@@ -156,6 +261,7 @@ const editorView = new EditorView({
     extensions: [
       basicSetup,
       oneDark,
+      rainbowBrackets,
       languageCompartment.of(yaml()),
       lintGutter(),
       serverLinter,
@@ -221,7 +327,7 @@ function renderTabBar() {
     el.title = tab.label;
 
     const sourceType = tab.isRemote ? 'remote' : 'local';
-    const sourceText = tab.sourceLabel || (tab.isRemote ? state.hostDisplayName || '服务器' : '本地');
+    const sourceText = tab.sourceLabel || (tab.isRemote ? '服务器' : '本地');
     const dirtyHtml = isDirty ? '<span class="tab-dirty" title="有未保存修改">●</span>' : '';
 
     el.innerHTML = `
@@ -270,11 +376,16 @@ function activateTab(tabId) {
   state.activeTabId = tab.id;
 
   $('formatSelect').value = tab.format || 'text';
-  const srcPrefix = tab.sourceLabel || (tab.isRemote ? state.hostDisplayName || '服务器' : '本地');
+  const srcPrefix = tab.sourceLabel || (tab.isRemote ? '服务器' : '本地');
   $('currentFilePath').textContent = `[${srcPrefix}] ${tab.label}`;
   $('btnBackups').classList.toggle('hidden', !tab.isRemote);
   $('btnSyncServer').classList.toggle('hidden', !tab.isRemote);
   $('btnExportLocal').classList.toggle('hidden', tab.isRemote);
+
+  // If clicking a remote tab belonging to another connected server, sync left explorer to that server too
+  if (tab.isRemote && tab.sessionId && state.connections.has(tab.sessionId) && state.activeSessionId !== tab.sessionId) {
+    setActiveSession(tab.sessionId);
+  }
 
   state.isProgrammaticUpdate = true;
   editorView.dispatch({
@@ -289,7 +400,7 @@ function activateTab(tabId) {
   triggerImmediateValidate();
 }
 
-function openTab({ id, title, sourceLabel, label, path = null, isRemote = false, format = 'text', content = '' }) {
+function openTab({ id, sessionId = null, title, sourceLabel, label, path = null, isRemote = false, format = 'text', content = '' }) {
   const existing = state.tabs.find((t) => t.id === id);
   if (existing) {
     // If reopening a remote file that has no unsaved edits, refresh its content
@@ -304,8 +415,9 @@ function openTab({ id, title, sourceLabel, label, path = null, isRemote = false,
 
   state.tabs.push({
     id,
+    sessionId,
     title,
-    sourceLabel: sourceLabel || (isRemote ? state.hostDisplayName || '服务器' : '本地'),
+    sourceLabel: sourceLabel || (isRemote ? '服务器' : '本地'),
     label,
     path,
     isRemote,
@@ -371,14 +483,69 @@ async function triggerImmediateValidate() {
   } catch {}
 }
 
-// --- Standalone Format Converter ---
+// --- Standalone Format Converter (CodeMirror 6 + Rainbow Brackets + Folding) ---
+
+const convInputLangComp = new Compartment();
+const convOutputLangComp = new Compartment();
 
 const convState = {
   from: 'yaml',
   to: 'properties',
   suggestedExt: '.properties',
-  timer: null
+  timer: null,
+  suppressInputEvent: false
 };
+
+const convInputView = new EditorView({
+  state: EditorState.create({
+    doc: '',
+    extensions: [
+      basicSetup,
+      oneDark,
+      rainbowBrackets,
+      convInputLangComp.of(yaml()),
+      cmPlaceholder('在此粘贴 YAML / Properties / JSON 内容...'),
+      keymap.of([indentWithTab]),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && !convState.suppressInputEvent && $('convAutoCheck').checked) {
+          clearTimeout(convState.timer);
+          convState.timer = setTimeout(runStandaloneConvert, 220);
+        }
+      })
+    ]
+  }),
+  parent: $('convInputEditor')
+});
+
+const convOutputView = new EditorView({
+  state: EditorState.create({
+    doc: '',
+    extensions: [
+      basicSetup,
+      oneDark,
+      rainbowBrackets,
+      convOutputLangComp.of([]),
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false),
+      cmPlaceholder('转换结果将显示在这里（支持彩虹括号与折叠展开）...')
+    ]
+  }),
+  parent: $('convOutputEditor')
+});
+
+function setConvEditorText(view, text, isInput = false) {
+  if (isInput) convState.suppressInputEvent = true;
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: text }
+  });
+  if (isInput) convState.suppressInputEvent = false;
+}
+
+function getConvLangExt(fmt) {
+  if (fmt === 'yaml') return yaml();
+  if (fmt === 'json') return json();
+  return [];
+}
 
 function switchMainView(viewName) {
   const isConverter = viewName === 'converter';
@@ -386,6 +553,10 @@ function switchMainView(viewName) {
   $('converterAppView').classList.toggle('hidden', !isConverter);
   $('navEditor').classList.toggle('active', !isConverter);
   $('navConverter').classList.toggle('active', isConverter);
+  if (isConverter) {
+    convInputView.requestMeasure();
+    convOutputView.requestMeasure();
+  }
 }
 
 function setConvMode(from, to, { clear = false } = {}) {
@@ -403,19 +574,22 @@ function setConvMode(from, to, { clear = false } = {}) {
   tgtBadge.className = `fmt-tag ${badgeClass(to)}`;
   tgtBadge.textContent = to.toUpperCase();
 
+  convInputView.dispatch({ effects: convInputLangComp.reconfigure(getConvLangExt(from)) });
+  convOutputView.dispatch({ effects: convOutputLangComp.reconfigure(getConvLangExt(to)) });
+
   if (clear) {
-    $('convInput').value = '';
-    $('convOutput').value = '';
+    setConvEditorText(convInputView, '', true);
+    setConvEditorText(convOutputView, '');
     $('convErrorBox').classList.add('hidden');
     $('convStatusBadge').className = 'conv-status';
     $('convStatusBadge').textContent = '等待输入';
     return;
   }
 
-  if ($('convInput').value.trim()) {
+  if (convInputView.state.doc.toString().trim()) {
     runStandaloneConvert();
   } else {
-    $('convOutput').value = '';
+    setConvEditorText(convOutputView, '');
     $('convErrorBox').classList.add('hidden');
     $('convStatusBadge').className = 'conv-status';
     $('convStatusBadge').textContent = '等待输入';
@@ -423,12 +597,12 @@ function setConvMode(from, to, { clear = false } = {}) {
 }
 
 async function runStandaloneConvert() {
-  const content = $('convInput').value;
+  const content = convInputView.state.doc.toString();
   const errBox = $('convErrorBox');
   const statusEl = $('convStatusBadge');
 
   if (!content.trim()) {
-    $('convOutput').value = '';
+    setConvEditorText(convOutputView, '');
     errBox.classList.add('hidden');
     statusEl.className = 'conv-status';
     statusEl.textContent = '等待输入';
@@ -447,7 +621,7 @@ async function runStandaloneConvert() {
       })
     });
     convState.suggestedExt = res.suggestedExt || '.txt';
-    $('convOutput').value = res.content;
+    setConvEditorText(convOutputView, res.content);
     errBox.classList.add('hidden');
     statusEl.className = 'conv-status ok';
     statusEl.textContent = '✓ 转换成功';
@@ -485,74 +659,145 @@ async function doFormat() {
   }
 }
 
-// --- Hosts & Connection ---
+// --- Hosts & Multi-Server Connections ---
 
 async function loadSavedHosts() {
-  const container = $('savedHostsList');
   try {
     const { sshConfigHosts, profiles } = await api('/api/ssh-config');
-    container.innerHTML = '';
-
-    if (profiles.length === 0 && sshConfigHosts.length === 0) {
-      container.innerHTML = '<div class="diag-empty">暂无保存的主机，点击左上角「连接服务器」开始。</div>';
-      return;
-    }
-
-    for (const p of profiles) {
-      const card = document.createElement('div');
-      card.className = 'host-card';
-      const canQuickConnect = p.hasSavedPassword || (p.authType === 'key' && p.privateKeyPath);
-      card.title = canQuickConnect
-        ? '左键一键直连，右键可编辑或删除'
-        : '左键连接（需输入密码），右键可编辑或删除';
-      card.innerHTML = `
-        <div>
-          <div class="host-card-title"></div>
-          <div class="host-card-sub"></div>
-        </div>
-        <span class="host-badge">${p.hasSavedPassword ? '已记密码' : '已保存'}</span>
-      `;
-      card.querySelector('.host-card-title').textContent = p.name;
-      card.querySelector('.host-card-sub').textContent = `${p.username}@${p.host}:${p.port}`;
-      card.addEventListener('click', () => {
-        if (canQuickConnect) {
-          quickConnectProfile(p);
-        } else {
-          openConnectModalWith(p, false);
-        }
-      });
-      card.addEventListener('contextmenu', (e) => showHostContextMenu(e, p, true));
-      container.appendChild(card);
-    }
-
-    for (const h of sshConfigHosts) {
-      const card = document.createElement('div');
-      card.className = 'host-card';
-      card.title = '来自 ~/.ssh/config，左键连接，右键可编辑保存';
-      card.innerHTML = `
-        <div>
-          <div class="host-card-title"></div>
-          <div class="host-card-sub"></div>
-        </div>
-        <span class="host-badge">ssh/config</span>
-      `;
-      card.querySelector('.host-card-title').textContent = h.alias;
-      card.querySelector('.host-card-sub').textContent = `${h.username}@${h.host}:${h.port}`;
-      const preset = {
-        name: h.alias,
-        host: h.host,
-        port: h.port,
-        username: h.username,
-        privateKeyPath: h.privateKeyPath,
-        authType: h.privateKeyPath ? 'key' : 'password'
-      };
-      card.addEventListener('click', () => openConnectModalWith(preset, false));
-      card.addEventListener('contextmenu', (e) => showHostContextMenu(e, preset, false));
-      container.appendChild(card);
-    }
+    state.savedProfiles = profiles || [];
+    state.sshConfigHosts = sshConfigHosts || [];
+    renderHostsList();
   } catch {
-    container.innerHTML = '<div class="diag-empty">读取本地 SSH 配置失败</div>';
+    $('savedHostsList').innerHTML = '<div class="diag-empty">读取本地 SSH 配置失败</div>';
   }
+}
+
+function renderHostsList() {
+  const container = $('savedHostsList');
+  container.innerHTML = '';
+
+  const connectedKeys = new Set();
+
+  // 1. Render currently connected servers at the top
+  for (const conn of state.connections.values()) {
+    connectedKeys.add(`${conn.username}@${conn.host}:${conn.port}`);
+    const isSelected = conn.sessionId === state.activeSessionId;
+    const matchedProfile = state.savedProfiles.find(
+      (p) => p.host === conn.host && (Number(p.port) || 22) === conn.port && p.username === conn.username
+    );
+
+    const card = document.createElement('div');
+    card.className = `host-card connected ${isSelected ? 'active-session' : ''}`;
+    card.title = '点击切换浏览此服务器文件，右键可编辑';
+    card.innerHTML = `
+      <div class="host-card-main">
+        <div class="host-card-title"><span class="host-dot"></span><span class="host-name-text"></span></div>
+        <div class="host-card-sub"></div>
+      </div>
+      <div class="host-card-actions">
+        <button class="host-disc-btn" title="断开此服务器">断开</button>
+      </div>
+    `;
+    card.querySelector('.host-name-text').textContent = conn.name;
+    card.querySelector('.host-card-sub').textContent = conn.hostLabel;
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.host-disc-btn')) return;
+      setActiveSession(conn.sessionId);
+    });
+    card.querySelector('.host-disc-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      disconnectSession(conn.sessionId);
+    });
+    if (matchedProfile) {
+      card.addEventListener('contextmenu', (e) => showHostContextMenu(e, matchedProfile, true));
+    }
+    container.appendChild(card);
+  }
+
+  // 2. Render disconnected saved profiles
+  for (const p of state.savedProfiles) {
+    const key = `${p.username}@${p.host}:${Number(p.port) || 22}`;
+    if (connectedKeys.has(key)) continue;
+
+    const card = document.createElement('div');
+    card.className = 'host-card';
+    const canQuickConnect = p.hasSavedPassword || (p.authType === 'key' && p.privateKeyPath);
+    card.title = canQuickConnect
+      ? '左键一键直连，右键可编辑或删除'
+      : '左键连接（需输入密码），右键可编辑或删除';
+    card.innerHTML = `
+      <div class="host-card-main">
+        <div class="host-card-title"></div>
+        <div class="host-card-sub"></div>
+      </div>
+      <span class="host-badge">${p.hasSavedPassword ? '已记密码' : '已保存'}</span>
+    `;
+    card.querySelector('.host-card-title').textContent = p.name;
+    card.querySelector('.host-card-sub').textContent = `${p.username}@${p.host}:${p.port}`;
+    card.addEventListener('click', () => {
+      if (canQuickConnect) {
+        quickConnectProfile(p);
+      } else {
+        openConnectModalWith(p, false);
+      }
+    });
+    card.addEventListener('contextmenu', (e) => showHostContextMenu(e, p, true));
+    container.appendChild(card);
+  }
+
+  // 3. Render disconnected ~/.ssh/config hosts
+  for (const h of state.sshConfigHosts) {
+    const key = `${h.username}@${h.host}:${Number(h.port) || 22}`;
+    if (connectedKeys.has(key)) continue;
+
+    const card = document.createElement('div');
+    card.className = 'host-card';
+    card.title = '来自 ~/.ssh/config，左键连接，右键可编辑保存';
+    card.innerHTML = `
+      <div class="host-card-main">
+        <div class="host-card-title"></div>
+        <div class="host-card-sub"></div>
+      </div>
+      <span class="host-badge">ssh/config</span>
+    `;
+    card.querySelector('.host-card-title').textContent = h.alias;
+    card.querySelector('.host-card-sub').textContent = `${h.username}@${h.host}:${h.port}`;
+    const preset = {
+      name: h.alias,
+      host: h.host,
+      port: h.port,
+      username: h.username,
+      privateKeyPath: h.privateKeyPath,
+      authType: h.privateKeyPath ? 'key' : 'password'
+    };
+    card.addEventListener('click', () => openConnectModalWith(preset, false));
+    card.addEventListener('contextmenu', (e) => showHostContextMenu(e, preset, false));
+    container.appendChild(card);
+  }
+
+  if (container.children.length === 0) {
+    container.innerHTML = '<div class="diag-empty">暂无主机，点击左上角「+ 连接服务器」或「探测导入」。</div>';
+  }
+}
+
+function setActiveSession(sessionId) {
+  if (!sessionId || !state.connections.has(sessionId)) {
+    state.activeSessionId = null;
+    $('explorerPane').classList.add('hidden');
+    $('explorerEmptyHint').classList.remove('hidden');
+    renderHostsList();
+    return;
+  }
+
+  state.activeSessionId = sessionId;
+  const conn = state.connections.get(sessionId);
+  $('explorerEmptyHint').classList.add('hidden');
+  $('explorerPane').classList.remove('hidden');
+  $('explorerServerTitle').textContent = `远程文件 · ${conn.name}`;
+  $('remotePathInput').value = conn.currentDir || '~';
+  $('fileFilterInput').value = '';
+  renderHostsList();
+  renderFileList();
 }
 
 function setAuthMode(mode) {
@@ -629,25 +874,37 @@ function openConnectModalWith(preset = null, isEditMode = false, errorMsg = '') 
   }
 }
 
-async function applyConnectedSession(res, displayName, defaultPath) {
-  state.sessionId = res.sessionId;
-  state.hostLabel = `${res.username}@${res.host}:${res.port}`;
-  state.hostDisplayName = displayName || res.host;
-
-  $('connStatusPill').classList.remove('disconnected');
-  $('connStatusPill').classList.add('connected');
-  $('connStatusText').textContent = `已连接：${state.hostLabel}`;
-  $('btnDisconnect').classList.remove('hidden');
-  $('welcomeSidebar').classList.add('hidden');
-  $('explorerPane').classList.remove('hidden');
+async function applyConnectedSession(res, displayName, defaultPath, profileId = null) {
+  const hostLabel = `${res.username}@${res.host}:${res.port}`;
+  const conn = {
+    sessionId: res.sessionId,
+    profileId,
+    name: displayName || res.host,
+    host: res.host,
+    port: res.port,
+    username: res.username,
+    hostLabel,
+    currentDir: defaultPath || '~',
+    parentDir: null,
+    dirItems: []
+  };
+  state.connections.set(res.sessionId, conn);
   $('connectModal').classList.add('hidden');
+  updateConnectionStatusPill();
+  setActiveSession(res.sessionId);
 
-  toast(`已连接到 ${state.hostLabel}`, 'ok');
-  await loadDirectory(defaultPath || '~');
-  loadSavedHosts();
+  toast(`已连接到 ${conn.name} (${hostLabel})`, 'ok');
+  await loadDirectory(defaultPath || '~', res.sessionId);
+  await loadSavedHosts();
 }
 
 async function quickConnectProfile(profile) {
+  const already = findConnectedSession(profile.host, profile.port, profile.username);
+  if (already) {
+    setActiveSession(already.sessionId);
+    return;
+  }
+
   toast(`正在连接 ${profile.name}...`, 'ok');
   try {
     const res = await api('/api/connect', {
@@ -663,7 +920,7 @@ async function quickConnectProfile(profile) {
         saveProfile: true
       })
     });
-    await applyConnectedSession(res, profile.name || res.host, profile.defaultPath || '~');
+    await applyConnectedSession(res, profile.name || res.host, profile.defaultPath || '~', profile.id);
   } catch (err) {
     await loadSavedHosts();
     // Password failed or connection error -> open login modal to let user re-enter password
@@ -765,62 +1022,81 @@ async function performConnect() {
   }
 }
 
-async function performDisconnect() {
-  if (state.sessionId) {
-    await api('/api/disconnect', {
-      method: 'POST',
-      body: JSON.stringify({ sessionId: state.sessionId })
-    }).catch(() => {});
+async function disconnectSession(sessionId) {
+  const conn = state.connections.get(sessionId);
+  if (!conn) return;
+
+  const dirtyRemoteTabs = state.tabs.filter(
+    (t) => t.isRemote && t.sessionId === sessionId && t.content !== t.originalContent
+  );
+  if (dirtyRemoteTabs.length > 0) {
+    if (!confirm(`"${conn.name}" 有 ${dirtyRemoteTabs.length} 个未同步修改的文件，确定断开连接吗？`)) {
+      return;
+    }
   }
-  state.sessionId = null;
-  state.tabs = state.tabs.filter((t) => !t.isRemote);
+
+  await api('/api/disconnect', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId })
+  }).catch(() => {});
+
+  state.connections.delete(sessionId);
+  state.tabs = state.tabs.filter((t) => !(t.isRemote && t.sessionId === sessionId));
   if (!state.tabs.find((t) => t.id === state.activeTabId)) {
     state.activeTabId = state.tabs.length > 0 ? state.tabs[0].id : null;
   }
 
-  $('connStatusPill').classList.remove('connected');
-  $('connStatusPill').classList.add('disconnected');
-  $('connStatusText').textContent = '未连接服务器（本地草稿模式）';
-  $('btnDisconnect').classList.add('hidden');
-  $('explorerPane').classList.add('hidden');
-  $('welcomeSidebar').classList.remove('hidden');
+  updateConnectionStatusPill();
+
+  if (state.activeSessionId === sessionId) {
+    const nextConn = Array.from(state.connections.keys())[0] || null;
+    setActiveSession(nextConn);
+  } else {
+    renderHostsList();
+  }
 
   if (state.activeTabId) {
     activateTab(state.activeTabId);
   } else {
     renderTabBar();
   }
-  toast('已断开 SSH 连接', 'warn');
+  toast(`已断开连接：${conn.name}`, 'warn');
 }
 
 // --- Remote File Explorer ---
 
-async function loadDirectory(remotePath) {
-  if (!state.sessionId) return;
+async function loadDirectory(remotePath, targetSessionId = null) {
+  const sid = targetSessionId || state.activeSessionId;
+  const conn = sid ? state.connections.get(sid) : null;
+  if (!conn) return;
   try {
     const data = await api(
-      `/api/fs/list?sessionId=${encodeURIComponent(state.sessionId)}&path=${encodeURIComponent(remotePath)}`
+      `/api/fs/list?sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(remotePath)}`
     );
-    state.currentDir = data.path;
-    state.parentDir = data.parent;
-    state.dirItems = data.items;
-    $('remotePathInput').value = data.path;
-    renderFileList();
+    conn.currentDir = data.path;
+    conn.parentDir = data.parent;
+    conn.dirItems = data.items;
+    if (state.activeSessionId === sid) {
+      $('remotePathInput').value = data.path;
+      renderFileList();
+    }
   } catch (err) {
     toast(`读取目录失败: ${err.message}`, 'err');
   }
 }
 
 function renderFileList() {
-  if (!state.sessionId) return;
+  const conn = getActiveConn();
+  if (!conn) return;
   const filter = $('fileFilterInput').value.trim().toLowerCase();
   const listEl = $('fileList');
   listEl.innerHTML = '';
 
   const activeTab = getActiveTab();
-  const activeRemotePath = activeTab && activeTab.isRemote ? activeTab.path : null;
+  const activeRemotePath =
+    activeTab && activeTab.isRemote && activeTab.sessionId === conn.sessionId ? activeTab.path : null;
 
-  const filtered = state.dirItems.filter((item) =>
+  const filtered = (conn.dirItems || []).filter((item) =>
     !filter ? true : item.name.toLowerCase().includes(filter)
   );
 
@@ -846,25 +1122,28 @@ function renderFileList() {
     el.querySelector('.file-name').textContent = item.name;
     el.addEventListener('click', () => {
       if (item.isDir) {
-        loadDirectory(item.path);
+        loadDirectory(item.path, conn.sessionId);
       } else {
-        openRemoteFile(item.path);
+        openRemoteFile(item.path, conn.sessionId);
       }
     });
     listEl.appendChild(el);
   }
 }
 
-async function openRemoteFile(remotePath) {
-  if (!state.sessionId) return;
+async function openRemoteFile(remotePath, targetSessionId = null) {
+  const sid = targetSessionId || state.activeSessionId;
+  const conn = sid ? state.connections.get(sid) : null;
+  if (!conn) return;
   try {
     const file = await api(
-      `/api/fs/read?sessionId=${encodeURIComponent(state.sessionId)}&path=${encodeURIComponent(remotePath)}`
+      `/api/fs/read?sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(remotePath)}`
     );
     openTab({
-      id: `remote:${state.hostDisplayName}:${file.path}`,
+      id: `remote:${sid}:${file.path}`,
+      sessionId: sid,
       title: file.name,
-      sourceLabel: state.hostDisplayName,
+      sourceLabel: conn.name,
       label: file.path,
       path: file.path,
       isRemote: true,
@@ -877,20 +1156,22 @@ async function openRemoteFile(remotePath) {
 }
 
 async function createNewRemoteFile() {
-  if (!state.sessionId) return;
-  const name = prompt('请输入新建配置文件名（如 app.yml 或 .env）：');
+  const conn = getActiveConn();
+  if (!conn) return;
+  const name = prompt(`在 [${conn.name}] ${conn.currentDir} 下新建配置文件名（如 app.yml 或 .env）：`);
   if (!name || !name.trim()) return;
-  const fullPath = `${state.currentDir.replace(/\/$/, '')}/${name.trim()}`;
+  const fullPath = `${conn.currentDir.replace(/\/$/, '')}/${name.trim()}`;
   try {
     const file = await api('/api/fs/create', {
       method: 'POST',
-      body: JSON.stringify({ sessionId: state.sessionId, path: fullPath, content: '' })
+      body: JSON.stringify({ sessionId: conn.sessionId, path: fullPath, content: '' })
     });
-    await loadDirectory(state.currentDir);
+    await loadDirectory(conn.currentDir, conn.sessionId);
     openTab({
-      id: `remote:${state.hostDisplayName}:${file.path}`,
+      id: `remote:${conn.sessionId}:${file.path}`,
+      sessionId: conn.sessionId,
       title: file.name,
-      sourceLabel: state.hostDisplayName,
+      sourceLabel: conn.name,
       label: file.path,
       path: file.path,
       isRemote: true,
@@ -952,7 +1233,11 @@ async function exportLocalTab() {
 
 async function openSafeSaveModal() {
   const tab = getActiveTab();
-  if (!tab || !tab.isRemote || !state.sessionId) return;
+  if (!tab || !tab.isRemote) return;
+  if (!tab.sessionId || !state.connections.has(tab.sessionId)) {
+    toast('该文件所属服务器已断开连接，请先重新连接', 'err');
+    return;
+  }
   const modified = editorView.state.doc.toString();
 
   const validation = await api('/api/validate', {
@@ -966,7 +1251,7 @@ async function openSafeSaveModal() {
     body: JSON.stringify({ original: tab.originalContent, modified })
   });
 
-  const srcPrefix = tab.sourceLabel || state.hostDisplayName || '服务器';
+  const srcPrefix = tab.sourceLabel || '服务器';
   $('diffFileLabel').textContent = `[${srcPrefix}] ${tab.path}`;
   const banner = $('diffValidationBanner');
   const forceRow = $('forceSaveRow');
@@ -1015,7 +1300,7 @@ async function openSafeSaveModal() {
 
 async function confirmWriteToServer() {
   const tab = getActiveTab();
-  if (!tab || !tab.isRemote) return;
+  if (!tab || !tab.isRemote || !tab.sessionId) return;
   const content = editorView.state.doc.toString();
   const backup = $('diffAutoBackup').checked;
   const btn = $('btnConfirmSave');
@@ -1026,7 +1311,7 @@ async function confirmWriteToServer() {
     const res = await api('/api/fs/write', {
       method: 'POST',
       body: JSON.stringify({
-        sessionId: state.sessionId,
+        sessionId: tab.sessionId,
         path: tab.path,
         content,
         backup
@@ -1050,15 +1335,15 @@ async function confirmWriteToServer() {
 
 async function openBackupsModal() {
   const tab = getActiveTab();
-  if (!state.sessionId || !tab || !tab.isRemote) return;
-  $('backupsFileLabel').textContent = tab.path;
+  if (!tab || !tab.isRemote || !tab.sessionId || !state.connections.has(tab.sessionId)) return;
+  $('backupsFileLabel').textContent = `[${tab.sourceLabel || '服务器'}] ${tab.path}`;
   const listEl = $('backupsList');
   listEl.innerHTML = '<div class="diag-empty">正在读取远端备份...</div>';
   $('backupsModal').classList.remove('hidden');
 
   try {
     const { backups } = await api(
-      `/api/fs/backups?sessionId=${encodeURIComponent(state.sessionId)}&path=${encodeURIComponent(tab.path)}`
+      `/api/fs/backups?sessionId=${encodeURIComponent(tab.sessionId)}&path=${encodeURIComponent(tab.path)}`
     );
     if (!backups || backups.length === 0) {
       listEl.innerHTML = '<div class="diag-empty">该文件暂无历史备份（保存修改时将自动创建）。</div>';
@@ -1078,14 +1363,14 @@ async function openBackupsModal() {
       `;
       row.querySelector('.backup-name').textContent = b.name;
       row.querySelector('button').addEventListener('click', async () => {
-        if (!confirm(`确定将 ${tab.path} 回滚到备份 ${b.name} 吗？（当前版本也会自动留一份备份）`)) {
+        if (!confirm(`确定将 [${tab.sourceLabel}] ${tab.path} 回滚到备份 ${b.name} 吗？（当前版本也会自动留一份备份）`)) {
           return;
         }
         try {
           const restored = await api('/api/fs/restore', {
             method: 'POST',
             body: JSON.stringify({
-              sessionId: state.sessionId,
+              sessionId: tab.sessionId,
               path: tab.path,
               backupPath: b.path
             })
@@ -1349,7 +1634,6 @@ $('btnEmptyNewScratch').addEventListener('click', () => {
   });
 });
 
-$('btnDisconnect').addEventListener('click', performDisconnect);
 $('btnDoConnect').addEventListener('click', performConnect);
 $('btnSaveProfileOnly').addEventListener('click', saveProfileOnly);
 $('btnRefreshHosts').addEventListener('click', loadSavedHosts);
@@ -1394,49 +1678,30 @@ document.querySelectorAll('.conv-mode-btn').forEach((btn) => {
 $('btnConvRun').addEventListener('click', runStandaloneConvert);
 $('convIndentSelect').addEventListener('change', runStandaloneConvert);
 
-$('convInput').addEventListener('input', () => {
-  if (!$('convAutoCheck').checked) return;
-  clearTimeout(convState.timer);
-  convState.timer = setTimeout(runStandaloneConvert, 220);
-});
-
-// Support Tab key inside converter textarea for 2-space indentation
-$('convInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const el = e.target;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    el.value = el.value.slice(0, start) + '  ' + el.value.slice(end);
-    el.selectionStart = el.selectionEnd = start + 2;
-    if ($('convAutoCheck').checked) {
-      clearTimeout(convState.timer);
-      convState.timer = setTimeout(runStandaloneConvert, 220);
-    }
-  }
-});
-
 $('btnConvClear').addEventListener('click', () => {
-  $('convInput').value = '';
-  $('convOutput').value = '';
+  setConvEditorText(convInputView, '', true);
+  setConvEditorText(convOutputView, '');
   $('convErrorBox').classList.add('hidden');
   $('convStatusBadge').className = 'conv-status';
   $('convStatusBadge').textContent = '等待输入';
-  $('convInput').focus();
+  convInputView.focus();
 });
 
+$('btnConvFoldAll').addEventListener('click', () => foldAll(convOutputView));
+$('btnConvUnfoldAll').addEventListener('click', () => unfoldAll(convOutputView));
+
 $('btnConvSwap').addEventListener('click', () => {
-  const prevOut = $('convOutput').value;
+  const prevOut = convOutputView.state.doc.toString();
   const oldFrom = convState.from;
   const oldTo = convState.to;
   if (prevOut.trim()) {
-    $('convInput').value = prevOut;
+    setConvEditorText(convInputView, prevOut, true);
   }
   setConvMode(oldTo, oldFrom);
 });
 
 $('btnConvCopy').addEventListener('click', async () => {
-  const out = $('convOutput').value;
+  const out = convOutputView.state.doc.toString();
   if (!out) {
     toast('暂无可复制的转换结果', 'warn');
     return;
@@ -1445,14 +1710,12 @@ $('btnConvCopy').addEventListener('click', async () => {
     await navigator.clipboard.writeText(out);
     toast('转换结果已复制到剪贴板', 'ok');
   } catch {
-    $('convOutput').select();
-    document.execCommand('copy');
-    toast('转换结果已复制', 'ok');
+    toast('复制失败，请手动在右侧全选复制', 'err');
   }
 });
 
 $('btnConvDownload').addEventListener('click', () => {
-  const out = $('convOutput').value;
+  const out = convOutputView.state.doc.toString();
   if (!out) {
     toast('暂无可导出的转换结果', 'warn');
     return;
@@ -1537,7 +1800,6 @@ const triggerLocalFilePicker = () => {
   $('localFileInput').value = '';
   $('localFileInput').click();
 };
-$('btnOpenLocalFile').addEventListener('click', triggerLocalFilePicker);
 $('btnOpenLocalFileBtn').addEventListener('click', triggerLocalFilePicker);
 $('btnEmptyOpenLocal').addEventListener('click', triggerLocalFilePicker);
 
@@ -1585,9 +1847,13 @@ $('remotePathInput').addEventListener('keydown', (e) => {
 });
 
 $('btnUpDir').addEventListener('click', () => {
-  if (state.parentDir) loadDirectory(state.parentDir);
+  const conn = getActiveConn();
+  if (conn && conn.parentDir) loadDirectory(conn.parentDir, conn.sessionId);
 });
-$('btnRefreshDir').addEventListener('click', () => loadDirectory(state.currentDir));
+$('btnRefreshDir').addEventListener('click', () => {
+  const conn = getActiveConn();
+  if (conn) loadDirectory(conn.currentDir, conn.sessionId);
+});
 $('btnNewFile').addEventListener('click', createNewRemoteFile);
 $('fileFilterInput').addEventListener('input', renderFileList);
 

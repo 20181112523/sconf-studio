@@ -20,8 +20,7 @@
           <button id="navConverter" class="nav-tab">格式互转</button>
         </nav>
         <div class="topbar-sep"></div>
-        <button id="btnOpenConnect" class="btn btn-primary btn-sm">连接服务器</button>
-        <button id="btnDisconnect" class="btn btn-ghost btn-sm hidden">断开</button>
+        <button id="btnOpenConnect" class="btn btn-primary btn-sm">+ 连接服务器</button>
       </div>
 
       <div class="topbar-right">
@@ -36,12 +35,26 @@
 
     <!-- Main Workspace (SSH Editor View) -->
     <div id="editorAppView" class="workspace">
-      <!-- Sidebar -->
+      <!-- Sidebar (Multi-Server Split Layout) -->
       <aside class="sidebar">
-        <!-- Connected File Explorer -->
-        <div id="explorerPane" class="sidebar-pane hidden">
+        <!-- Top Half: Server Connections (Always Visible) -->
+        <div class="sidebar-servers">
           <div class="sidebar-header">
-            <span class="sidebar-title">远程文件</span>
+            <span class="sidebar-title">服务器连接</span>
+            <div class="sidebar-actions">
+              <button id="btnOpenImport" class="chip" title="探测并导入本机其他 SSH 软件连接配置">探测导入</button>
+              <button id="btnRefreshHosts" class="icon-btn" title="刷新主机列表">↻</button>
+            </div>
+          </div>
+          <div id="savedHostsList" class="hosts-list"></div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Bottom Half: Active Server File Explorer -->
+        <div id="explorerPane" class="sidebar-explorer hidden">
+          <div class="sidebar-header">
+            <span id="explorerServerTitle" class="sidebar-title explorer-title">远程文件</span>
             <div class="sidebar-actions">
               <button id="btnUpDir" class="icon-btn" title="上一级目录">↑</button>
               <button id="btnRefreshDir" class="icon-btn" title="刷新目录">↻</button>
@@ -67,29 +80,16 @@
           <div id="fileList" class="file-list"></div>
         </div>
 
-        <!-- Disconnected Quick Start Pane -->
-        <div id="welcomeSidebar" class="sidebar-pane">
-          <div class="sidebar-header">
-            <span class="sidebar-title">快速连接</span>
-            <div class="sidebar-actions">
-              <button id="btnOpenImport" class="chip" title="探测并导入本机其他 SSH 软件连接配置">探测导入</button>
-              <button id="btnRefreshHosts" class="icon-btn" title="重新读取 ~/.ssh/config">↻</button>
-            </div>
-          </div>
-          <div id="savedHostsList" class="hosts-list"></div>
+        <div id="explorerEmptyHint" class="sidebar-explorer-empty">
+          <div class="diag-empty">点击上方服务器连接后，可在此浏览远程文件。</div>
+        </div>
 
-          <div class="sidebar-divider"></div>
-
-          <div class="sidebar-header">
-            <span class="sidebar-title">本机文件</span>
-            <button id="btnOpenLocalFile" class="icon-btn" title="从本机打开配置文件">📂</button>
-          </div>
-          <div class="template-list">
-            <button id="btnOpenLocalFileBtn" class="template-item">
-              <span class="fmt-tag fmt-toml">本地</span>
-              <span>打开本机配置文件...</span>
-            </button>
-          </div>
+        <!-- Bottom Footer: Local File Picker -->
+        <div class="sidebar-footer">
+          <button id="btnOpenLocalFileBtn" class="template-item">
+            <span class="fmt-tag fmt-toml">本地</span>
+            <span>打开本机配置文件...</span>
+          </button>
         </div>
       </aside>
 
@@ -206,7 +206,7 @@
               <button id="btnConvClear" class="btn btn-ghost btn-sm">清空</button>
             </div>
           </div>
-          <textarea id="convInput" class="conv-textarea" spellcheck="false" placeholder="在此粘贴 YAML / Properties / JSON 内容..."></textarea>
+          <div id="convInputEditor" class="conv-editor-host"></div>
         </section>
 
         <section class="conv-pane">
@@ -217,12 +217,14 @@
               <span id="convStatusBadge" class="conv-status">等待输入</span>
             </div>
             <div class="conv-pane-tools">
+              <button id="btnConvFoldAll" class="btn btn-ghost btn-sm" title="折叠所有层级">折叠</button>
+              <button id="btnConvUnfoldAll" class="btn btn-ghost btn-sm" title="展开所有层级">展开</button>
               <button id="btnConvCopy" class="btn btn-secondary btn-sm">一键复制</button>
               <button id="btnConvDownload" class="btn btn-sync btn-sm">导出文件</button>
             </div>
           </div>
           <div id="convErrorBox" class="alert-error conv-error hidden"></div>
-          <textarea id="convOutput" class="conv-textarea" spellcheck="false" readonly placeholder="转换结果将显示在这里..."></textarea>
+          <div id="convOutputEditor" class="conv-editor-host"></div>
         </section>
       </div>
     </div>
