@@ -16,7 +16,13 @@ function extractGithubRepo(repoField) {
   return m ? m[1] : '';
 }
 
-const APP_VERSION = (process.env.RELEASE_VERSION || pkg.version || '1.0.0').replace(/^v/, '');
+function gitTagVersion() {
+  try {
+    return execSync('git describe --tags --abbrev=0 --match "v*.*.*"', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch { return ''; }
+}
+// 优先级：CI 注入 > 最近的 git tag > package.json
+const APP_VERSION = (process.env.RELEASE_VERSION || gitTagVersion() || pkg.version || '1.0.0').replace(/^v/, '');
 const GITHUB_REPO = (process.env.GITHUB_REPOSITORY || extractGithubRepo(pkg.repository) || '').trim();
 
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
@@ -52,24 +58,18 @@ await esbuild.build({
 
 fs.copyFileSync(path.join(__dirname, 'src/client/index.html'), path.join(PUBLIC_DIR, 'index.html'));
 fs.copyFileSync(path.join(__dirname, 'src/client/styles.css'), path.join(PUBLIC_DIR, 'styles.css'));
+fs.copyFileSync(path.join(__dirname, 'launcher/icon.ico'), path.join(PUBLIC_DIR, 'favicon.ico'));
 
 console.log('3/4 生成跨平台一键启动脚本...');
-fs.writeFileSync(
-  path.join(DIST_DIR, 'start.bat'),
-  [
-    '@echo off',
-    'chcp 65001 >nul',
-    'where node >nul 2>nul',
-    'if %errorlevel% neq 0 (',
-    '  echo [错误] 未检测到 Node.js，请先安装 Node.js 18+: https://nodejs.org/',
-    '  pause',
-    '  exit /b 1',
-    ')',
-    'node "%~dp0server.cjs"',
-    'pause'
-  ].join('\r\n'),
-  'utf8'
-);
+if (process.platform === 'win32') {
+  const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  if (fs.existsSync(csc)) {
+    try {
+      execSync(`"${csc}" /nologo /target:winexe /win32icon:"${path.join(__dirname, 'launcher', 'icon.ico')}" /out:"${path.join(DIST_DIR, 'SConfStudio.exe')}" /r:System.Windows.Forms.dll "${path.join(__dirname, 'launcher', 'SConfStudio.cs')}"`, { stdio: 'inherit' });
+      console.log('  已生成 SConfStudio.exe');
+    } catch (e) { console.warn('  exe 编译失败，跳过：' + e.message); }
+  }
+}
 
 fs.writeFileSync(
   path.join(DIST_DIR, 'start.sh'),
@@ -80,7 +80,7 @@ fs.writeFileSync(
     '  echo "Error: Node.js 18+ is required. https://nodejs.org/"',
     '  exit 1',
     'fi',
-    'exec node "$DIR/server.cjs" "$@"'
+    'nohup node "$DIR/server.cjs" --app "$@" >/dev/null 2>&1 &'
   ].join('\n') + '\n',
   { encoding: 'utf8', mode: 0o755 }
 );
@@ -98,7 +98,7 @@ fs.writeFileSync(
     '- 保存前 Diff 对比 + 自动在远端 .sconf-backups/ 创建时间戳备份 + 一键回滚',
     '',
     '启动方式：',
-    '- Windows: 双击 start.bat，或在终端执行 node server.cjs',
+    '- Windows: 双击 SConfStudio.exe（无命令行窗口，独立应用窗口，关闭窗口即退出；调试可在终端执行 node server.cjs）',
     '- macOS / Linux: 终端执行 sh start.sh 或 node server.cjs',
     '- 指定端口: PORT=4000 node server.cjs',
     '- 不自动打开浏览器: node server.cjs --no-open',

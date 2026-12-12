@@ -1,4 +1,4 @@
-# SConf Studio
+﻿# SConf Studio
 
 轻量、跨平台、服务器零入侵的 **SSH 配置文件安全编辑器** & **配置格式互转工作台**。
 
@@ -37,7 +37,7 @@
 
 本机仅需安装 **Node.js 18+**（无需 `npm install`），解压 `sconf-studio.zip` 后：
 
-- **Windows**：双击 `start.bat`，或在终端执行 `node server.cjs`
+- **Windows**：双击 `SConfStudio.exe`（无黑窗口，关闭窗口即退出；调试可在终端执行 `node server.cjs`）
 - **macOS / Linux**：终端执行 `sh start.sh` 或 `node server.cjs`
 
 启动后会自动打开浏览器访问 `http://127.0.0.1:3847`（如端口被占用会自动顺延）。

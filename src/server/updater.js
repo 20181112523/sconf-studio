@@ -133,7 +133,7 @@ function scheduleSelfRestart({ targetDir, port, onBeforeExit }) {
   setTimeout(() => {
     const doSpawnAndExit = () => {
       try {
-        const child = spawn(process.execPath, [serverEntry, '--no-open'], {
+        const child = spawn(process.execPath, [serverEntry, '--no-open', ...(process.argv.includes('--app') || process.argv.includes('--watch') ? ['--watch'] : [])], {
           cwd: targetDir,
           env: { ...process.env, PORT: String(port), NO_OPEN: '1' },
           detached: true,

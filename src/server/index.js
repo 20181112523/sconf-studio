@@ -71,8 +71,36 @@ function readJsonBody(req) {
   });
 }
 
+function findAppBrowser() {
+  const fsx = require('fs');
+  const cands = [];
+  if (process.platform === 'win32') {
+    for (const b of [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]) {
+      if (!b) continue;
+      cands.push(b + '\\Microsoft\\Edge\\Application\\msedge.exe', b + '\\Google\\Chrome\\Application\\chrome.exe');
+    }
+  } else if (process.platform === 'darwin') {
+    cands.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge');
+  } else {
+    cands.push('/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge');
+  }
+  return cands.find((p) => { try { return fsx.existsSync(p); } catch { return false; } });
+}
+
 function openBrowser(url) {
   if (process.argv.includes('--no-open') || process.env.NO_OPEN === '1') return;
+  if (process.argv.includes('--app')) {
+    const exe = findAppBrowser();
+    if (exe) {
+      try {
+        const profile = require('path').join(require('os').homedir(), '.sconf-studio', 'app-profile');
+        const c = require('child_process').spawn(exe, ['--app=' + url, '--user-data-dir=' + profile, '--no-first-run', '--window-size=1400,900'], { detached: true, stdio: 'ignore' });
+        c.on('error', () => {});
+        c.unref();
+        return;
+      } catch { /* fallthrough */ }
+    }
+  }
   const cmd =
     process.platform === 'win32'
       ? `start "" "${url}"`
@@ -80,6 +108,24 @@ function openBrowser(url) {
       ? `open "${url}"`
       : `xdg-open "${url}"`;
   exec(cmd, () => {});
+}
+
+let lastPing = 0;
+let pingSeen = false;
+let byeAt = 0;
+function startWatchdog() {
+  if (!(process.argv.includes('--app') || process.argv.includes('--watch'))) return;
+  const born = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    const gone = (byeAt && now - byeAt > 8000 && lastPing < byeAt) ||
+      (pingSeen && now - lastPing > 180000) ||
+      (!pingSeen && now - born > 120000);
+    if (gone) {
+      try { ssh.closeAllSessions(); } catch {}
+      process.exit(0);
+    }
+  }, 3000).unref();
 }
 
 async function handleApi(req, res, parsedUrl) {
@@ -286,6 +332,14 @@ async function handleApi(req, res, parsedUrl) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (method === 'POST' && pathname === '/api/ping') {
+      lastPing = Date.now(); pingSeen = true; byeAt = 0;
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'POST' && pathname === '/api/bye') {
+      byeAt = Date.now();
+      return sendJson(res, 200, { ok: true });
+    }
     if (method === 'POST' && pathname === '/api/shutdown') {
       sendJson(res, 200, { ok: true, message: '服务正在停止' });
       setTimeout(() => {
@@ -453,6 +507,7 @@ function startServer(port) {
     console.log('  ╚══════════════════════════════════════════════════╝');
     console.log('');
     openBrowser(url);
+    startWatchdog();
   });
 
   process.on('SIGINT', () => {

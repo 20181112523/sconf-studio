@@ -1946,3 +1946,11 @@ document.querySelectorAll('.quick-paths .chip').forEach((chip) => {
 loadAppMeta();
 loadSavedHosts();
 renderTabBar();
+
+// 心跳：供桌面(--app)模式下服务端判断窗口是否已关闭
+(function () {
+  const ping = () => fetch('/api/ping', { method: 'POST', cache: 'no-store' }).catch(() => {});
+  ping();
+  setInterval(ping, 10000);
+  window.addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch {} });
+})();
